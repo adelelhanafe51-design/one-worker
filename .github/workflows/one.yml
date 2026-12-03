@@ -1,0 +1,88 @@
+name: one
+run-name: one-${{ github.event.inputs.job }}
+on:
+  workflow_dispatch:
+    inputs:
+      job:      { required: true }
+      url:      { required: true }
+      title:    { required: false, default: '' }
+      enc:      { required: true, default: 'ctr' }
+      key:      { required: true }
+      quals:    { required: true, default: '1080,720,480' }
+      segs:     { required: true, default: '3' }
+      bot:      { required: true }
+      chat:     { required: true }
+      crf:      { required: true, default: '21' }
+      sink:     { required: false, default: '' }
+permissions:
+  contents: write
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      quals: ${{ steps.m.outputs.quals }}
+      dur: ${{ steps.m.outputs.dur }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: (sudo apt-get install -y -qq --no-install-recommends ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg))
+      - id: m
+        run: python3 plan.py "${{ github.event.inputs.url }}" "${{ github.event.inputs.quals }}" >> $GITHUB_OUTPUT
+  encode:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: (sudo apt-get install -y -qq --no-install-recommends ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg))
+      - run: |
+          python3 worker.py
+          mv seg.mp4 seg-${{ matrix.q }}-${{ matrix.s }}.mp4
+        env:
+          URL: ${{ github.event.inputs.url }}
+          QUAL: ${{ matrix.q }}
+          SEG: ${{ matrix.s }}
+          SEGS: ${{ matrix.n }}
+          DUR: ${{ needs.plan.outputs.dur }}
+          CRF: ${{ github.event.inputs.crf }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r-${{ matrix.q }}-${{ matrix.s }}
+          path: seg-${{ matrix.q }}-${{ matrix.s }}.mp4
+          retention-days: 1
+  join:
+    needs: [plan, encode]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        q: ${{ fromJSON(format('[{0}]', needs.plan.outputs.quals)) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: segs
+          pattern: r-${{ matrix.q }}-*
+          merge-multiple: true
+      - run: (sudo apt-get install -y -qq --no-install-recommends ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg))
+      - run: python3 join.py
+        env:
+          JOB: ${{ github.event.inputs.job }}
+          TITLE: ${{ github.event.inputs.title }}
+          ENC: ${{ github.event.inputs.enc }}
+          KEY: ${{ github.event.inputs.key }}
+          QUAL: ${{ matrix.q }}
+          TG_BOT: ${{ github.event.inputs.bot }}
+          TG_CHAT: ${{ github.event.inputs.chat }}
+          SINK: ${{ github.event.inputs.sink }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: res-${{ matrix.q }}
+          path: out/*.json
+          retention-days: 1
